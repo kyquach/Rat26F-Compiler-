@@ -1,0 +1,2 @@
+
+Semantic error on line 6: 'b' is used but not declared

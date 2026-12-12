@@ -1,0 +1,6 @@
+!test for semantic error and error message!
+@
+integer a;
+@
+a = 1;
+b = 2;
