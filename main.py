@@ -16,16 +16,13 @@ def main():
     # Get the lexer from Assignment 1
     lexer = Lexer(source_code)
 
-    # The parser writes each token, lexeme and production rule to the output file
+    # On success, parse() writes the assembly listing and the symbol table.
+    # Use print_rules=True to also write every token and production rule first.
     with open(output_file, "w", encoding="utf-8") as file:
-        analyzer = SyntaxAnalyzer(lexer, file, print_rules=True)
-        success = analyzer.parse()
-        # Assignment 3 Part 1: list every declared identifier
-        if success:
-            analyzer.symtab.print_table(file)
+        success = SyntaxAnalyzer(lexer, file, print_rules=False).parse()
 
     if success:
-        print(f"Parsing complete. Results written to {output_file}")
+        print(f"Compilation complete. Results written to {output_file}")
     else:
         print(f"Error found. See {output_file}")
 

@@ -1,0 +1,11 @@
+! sample for assignment3 part2 !
+@
+integer a, b, c, x;
+boolean flag;
+@
+a = 2; b = 3; c = 4;
+x = a + b * c;
+get (a, b);
+x = -x + (a - b) / 2;
+flag = true;
+put (x + 1);

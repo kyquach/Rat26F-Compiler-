@@ -1,7 +1,9 @@
-from codegen import SymbolTable, SemanticError
+from codegen import SymbolTable, InstructionTable, SemanticError
 
 # Simplified Rat26F: no "real" type and no function definitions
 QUALIFIERS = {"integer", "boolean"}
+RELOPS = ("==", "!=", ">", "<", "<=", ">=")
+ARITH_CODES = {"+": "ADD", "-": "SUB", "*": "MUL", "/": "DIV"}
 
 
 class ParserError(Exception):
@@ -15,14 +17,17 @@ class SyntaxAnalyzer:
         self.print_rules = print_rules
         self.current_token = None
 
-        # Assignment 3: every declared identifier goes in the symbol table
+        # Assignment 3: every declared identifier goes in the symbol table,
+        # and the generated assembly goes in the instruction table
         self.symtab = SymbolTable()
+        self.code = InstructionTable()
 
     # Helpers shared by every part of the parser
 
     def next_token(self):
         self.current_token = self.lexer.lexer()
-        if self.current_token is not None:
+        # The token trace is only written together with the rules (print_rules=True)
+        if self.current_token is not None and self.print_rules:
             token, lexeme = self.current_token.token, self.current_token.lexeme
             self.output_file.write(f"Token: {token:<20} Lexeme: {lexeme}\n")
 
@@ -70,10 +75,12 @@ class SyntaxAnalyzer:
             self.output_file.write(f"\n{message}\n")
             print(message)
             return False
+        # Final listing: the assembly code, then the symbol table
+        self.code.print_listing(self.output_file)
+        self.symtab.print_table(self.output_file)
         return True
 
-    # Part 1: program structure, functions and declarations
-
+    # Part 1: program structure and declarations
 
     def parse_rat26f(self):
         self.print_rule("<Rat26F> -> @ <Opt Declaration List> @ <Statement List>")
@@ -127,7 +134,7 @@ class SyntaxAnalyzer:
 
     def parse_ids(self, id_type=None):
         """With a type, declare each identifier. Without one (inside get),
-        each identifier must already be declared."""
+        each identifier must already be declared; it is read with STDIN, POPM."""
         self.print_rule("<IDs> -> <Identifier> <IDs Prime>")
         line = self.line()
         if not self.check_type("identifier"):
@@ -135,7 +142,9 @@ class SyntaxAnalyzer:
         lexeme = self.current_token.lexeme
         self.next_token()
         if id_type is None:
-            self.use_identifier(lexeme, line)
+            address, _ = self.use_identifier(lexeme, line)
+            self.code.gen_instr("STDIN")
+            self.code.gen_instr("POPM", address)
         else:
             self.symtab.insert(lexeme, id_type, line)
         self.parse_ids_prime(id_type)
@@ -151,7 +160,7 @@ class SyntaxAnalyzer:
     def parse_empty(self):
         self.print_rule("<Empty> -> ε")
 
-    # Symbol table and type checking helpers (Parts 2 and 3 call these)
+    # Symbol table and type checking helpers
 
     def use_identifier(self, lexeme, line):
         """Return (address, type) of a declared identifier, or raise the
@@ -169,7 +178,8 @@ class SyntaxAnalyzer:
             raise SemanticError(f"Semantic error on line {line}: arithmetic operator '{op}' "
                                 f"cannot be used on {operand_type} values")
 
-    # Part 2: statements
+    # Part 2 and 3: statements
+
     def is_statement_start(self):
         if self.check_type("identifier") or self.check("{"):
             return True
@@ -179,14 +189,14 @@ class SyntaxAnalyzer:
         self.print_rule("<Statement List> -> <Statement> <Statement List Prime>")
         self.parse_statement()
         self.parse_statement_list_prime()
- 
+
     def parse_statement_list_prime(self):
         if self.is_statement_start():
             self.print_rule("<Statement List Prime> -> <Statement List>")
             self.parse_statement_list()
         else:
             self.print_rule("<Statement List Prime> -> ε")
- 
+
     def parse_statement(self):
         if self.check("{"):
             self.print_rule("<Statement> -> <Compound>")
@@ -198,8 +208,8 @@ class SyntaxAnalyzer:
             self.print_rule("<Statement> -> <If>")
             self.parse_if()
         elif self.check("return"):
-            self.print_rule("<Statement> -> <Return>")
-            self.parse_return()
+            raise SemanticError(f"Semantic error on line {self.line()}: 'return' is not "
+                                f"allowed because simplified Rat26F has no functions")
         elif self.check("put"):
             self.print_rule("<Statement> -> <Print>")
             self.parse_print()
@@ -211,22 +221,26 @@ class SyntaxAnalyzer:
             self.parse_while()
         else:
             self.error("a statement")
- 
+
     def parse_compound(self):
         self.print_rule("<Compound> -> { <Statement List> }")
         self.match("{")
         self.parse_statement_list()
         self.match("}")
- 
+
     def parse_assign(self):
         self.print_rule("<Assign> -> <Identifier> = <Expression> ;")
-        if self.check_type("identifier"):
-            self.use_identifier(self.current_token.lexeme, self.line())
-        self.match_type("identifier")
+        line = self.line()
+        if not self.check_type("identifier"):
+            self.error("identifier")
+        address, id_type = self.use_identifier(self.current_token.lexeme, line)
+        self.next_token()
         self.match("=")
-        self.parse_expression()
+        expr_type = self.parse_expression()
+        self.check_types_match(id_type, expr_type, line)
         self.match(";")
- 
+        self.code.gen_instr("POPM", address)
+
     def parse_if(self):
         self.print_rule("<If> -> if ( <Condition> ) <Statement> <If Prime>")
         self.match("if")
@@ -235,7 +249,7 @@ class SyntaxAnalyzer:
         self.match(")")
         self.parse_statement()
         self.parse_if_prime()
- 
+
     def parse_if_prime(self):
         if self.check("fi"):
             self.print_rule("<If Prime> -> fi")
@@ -247,21 +261,7 @@ class SyntaxAnalyzer:
             self.match("fi")
         else:
             self.error("'fi' or 'else'")
- 
-    def parse_return(self):
-        self.print_rule("<Return> -> return <Return Prime>")
-        self.match("return")
-        self.parse_return_prime()
- 
-    def parse_return_prime(self):
-        if self.check(";"):
-            self.print_rule("<Return Prime> -> ;")
-            self.match(";")
-        else:
-            self.print_rule("<Return Prime> -> <Expression> ;")
-            self.parse_expression()
-            self.match(";")
- 
+
     def parse_print(self):
         self.print_rule("<Print> -> put ( <Expression> ) ;")
         self.match("put")
@@ -269,7 +269,8 @@ class SyntaxAnalyzer:
         self.parse_expression()
         self.match(")")
         self.match(";")
- 
+        self.code.gen_instr("STDOUT")
+
     def parse_scan(self):
         self.print_rule("<Scan> -> get ( <IDs> ) ;")
         self.match("get")
@@ -277,7 +278,7 @@ class SyntaxAnalyzer:
         self.parse_ids()
         self.match(")")
         self.match(";")
- 
+
     def parse_while(self):
         self.print_rule("<While> -> while ( <Condition> ) <Statement>")
         self.match("while")
@@ -285,91 +286,105 @@ class SyntaxAnalyzer:
         self.parse_condition()
         self.match(")")
         self.parse_statement()
- 
+
     def parse_condition(self):
         self.print_rule("<Condition> -> <Expression> <Relop> <Expression>")
-        self.parse_expression()
-        self.parse_relop()
-        self.parse_expression()
- 
+        left = self.parse_expression()
+        line = self.line()
+        op = self.parse_relop()
+        right = self.parse_expression()
+        self.check_types_match(left, right, line)
+        if left == "boolean" and op not in ("==", "!="):
+            raise SemanticError(f"Semantic error on line {line}: operator '{op}' "
+                                f"cannot be used on boolean values")
+
     def parse_relop(self):
-        for op in ("==", "!=", ">", "<", "<=", ">="):
+        for op in RELOPS:
             if self.check(op):
                 self.print_rule(f"<Relop> -> {op}")
                 self.next_token()
-                return
+                return op
         self.error("a relational operator (==, !=, >, <, <=, >=)")
 
-    # Part 3: expressions
+    # Expressions: each parse function returns the type of what it parsed
 
     def parse_expression(self):
         self.print_rule("<Expression> -> <Term> <Expression Prime>")
-        self.parse_term()
-        self.parse_expression_prime()
+        return self.parse_expression_prime(self.parse_term())
 
-    def parse_expression_prime(self):
+    def parse_expression_prime(self, left):
         if self.check("+") or self.check("-"):
             op = self.current_token.lexeme
+            line = self.line()
             self.print_rule(f"<Expression Prime> -> {op} <Term> <Expression Prime>")
             self.next_token()
-            self.parse_term()
-            self.parse_expression_prime()
-        else:
-            self.print_rule("<Expression Prime> -> ε")
+            right = self.parse_term()
+            self.check_types_match(left, right, line)
+            self.check_arithmetic(left, op, line)
+            self.code.gen_instr(ARITH_CODES[op])
+            return self.parse_expression_prime(left)
+        self.print_rule("<Expression Prime> -> ε")
+        return left
 
     def parse_term(self):
         self.print_rule("<Term> -> <Factor> <Term Prime>")
-        self.parse_factor()
-        self.parse_term_prime()
+        return self.parse_term_prime(self.parse_factor())
 
-    def parse_term_prime(self):
+    def parse_term_prime(self, left):
         if self.check("*") or self.check("/"):
             op = self.current_token.lexeme
+            line = self.line()
             self.print_rule(f"<Term Prime> -> {op} <Factor> <Term Prime>")
             self.next_token()
-            self.parse_factor()
-            self.parse_term_prime()
-        else:
-            self.print_rule("<Term Prime> -> ε")
+            right = self.parse_factor()
+            self.check_types_match(left, right, line)
+            self.check_arithmetic(left, op, line)
+            self.code.gen_instr(ARITH_CODES[op])
+            return self.parse_term_prime(left)
+        self.print_rule("<Term Prime> -> ε")
+        return left
 
     def parse_factor(self):
         if self.check("-"):
+            line = self.line()
             self.print_rule("<Factor> -> - <Primary>")
             self.match("-")
-        else:
-            self.print_rule("<Factor> -> <Primary>")
-        self.parse_primary()
-
-    def parse_primary_prime(self):
-        if self.check("("):
-            self.print_rule("<Primary Prime> -> ( <IDs> )")
-            self.match("(")
-            self.parse_ids()
-            self.match(")")
-        else:
-            self.print_rule("<Primary Prime> -> ε")
+            self.code.gen_instr("PUSHI", 0)          # -x is compiled as 0 - x
+            operand_type = self.parse_primary()
+            self.check_arithmetic(operand_type, "-", line)
+            self.code.gen_instr("SUB")
+            return operand_type
+        self.print_rule("<Factor> -> <Primary>")
+        return self.parse_primary()
 
     def parse_primary(self):
+        token = self.current_token
         if self.check_type("identifier"):
-            self.print_rule("<Primary> -> <Identifier> <Primary Prime>")
-            self.use_identifier(self.current_token.lexeme, self.line())
+            self.print_rule("<Primary> -> <Identifier>")
+            address, id_type = self.use_identifier(token.lexeme, self.line())
             self.next_token()
-            self.parse_primary_prime()
-        elif self.check_type("integer"):
+            if self.check("("):
+                raise SemanticError(f"Semantic error on line {self.line()}: function calls "
+                                    f"are not allowed in simplified Rat26F")
+            self.code.gen_instr("PUSHM", address)
+            return id_type
+        if self.check_type("integer"):
             self.print_rule("<Primary> -> <Integer>")
             self.next_token()
-        elif self.check_type("real"):
-            self.print_rule("<Primary> -> <Real>")
-            self.next_token()
-        elif self.check("("):
+            self.code.gen_instr("PUSHI", int(token.lexeme))
+            return "integer"
+        if self.check_type("real"):
+            raise SemanticError(f"Semantic error on line {self.line()}: the real type "
+                                f"is not allowed in simplified Rat26F")
+        if self.check("("):
             self.print_rule("<Primary> -> ( <Expression> )")
             self.match("(")
-            self.parse_expression()
+            expr_type = self.parse_expression()
             self.match(")")
-        elif self.check("true") or self.check("false"):
-            self.print_rule(f"<Primary> -> {self.current_token.lexeme.lower()}")
+            return expr_type
+        if self.check("true") or self.check("false"):
+            self.print_rule(f"<Primary> -> {token.lexeme.lower()}")
             self.next_token()
-        else:
-            self.error("identifier, integer, real, '(', 'true' or 'false'")
-
-    
+            self.code.gen_instr("PUSHI", 1 if token.lexeme.lower() == "true" else 0)
+            return "boolean"
+        self.error("identifier, integer, '(', 'true' or 'false'")
