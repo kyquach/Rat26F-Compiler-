@@ -18,12 +18,16 @@ def main():
 
     # The parser writes each token, lexeme and production rule to the output file
     with open(output_file, "w", encoding="utf-8") as file:
-        success = SyntaxAnalyzer(lexer, file, print_rules=True).parse()
+        analyzer = SyntaxAnalyzer(lexer, file, print_rules=True)
+        success = analyzer.parse()
+        # Assignment 3 Part 1: list every declared identifier
+        if success:
+            analyzer.symtab.print_table(file)
 
     if success:
         print(f"Parsing complete. Results written to {output_file}")
     else:
-        print(f"Syntax error found. See {output_file}")
+        print(f"Error found. See {output_file}")
 
 
 if __name__ == "__main__":
