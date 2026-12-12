@@ -1,0 +1,42 @@
+
+Assembly Code Listing
+1    PUSHI   2
+2    POPM    10000
+3    PUSHI   3
+4    POPM    10001
+5    PUSHI   4
+6    POPM    10002
+7    PUSHM   10000
+8    PUSHM   10001
+9    PUSHM   10002
+10   MUL     
+11   ADD     
+12   POPM    10003
+13   STDIN   
+14   POPM    10000
+15   STDIN   
+16   POPM    10001
+17   PUSHI   0
+18   PUSHM   10003
+19   SUB     
+20   PUSHM   10000
+21   PUSHM   10001
+22   SUB     
+23   PUSHI   2
+24   DIV     
+25   ADD     
+26   POPM    10003
+27   PUSHI   1
+28   POPM    10004
+29   PUSHM   10003
+30   PUSHI   1
+31   ADD     
+32   STDOUT  
+
+Symbol Table
+Identifier     MemoryLocation    Type
+a              10000             integer
+b              10001             integer
+c              10002             integer
+x              10003             integer
+flag           10004             boolean

@@ -2,7 +2,7 @@ from codegen import SymbolTable, InstructionTable, SemanticError
 
 # Simplified Rat26F: no "real" type and no function definitions
 QUALIFIERS = {"integer", "boolean"}
-RELOPS = ("==", "!=", ">", "<", "<=", ">=")
+RELOP_CODES = {"==": "EQU", "!=": "NEQ", ">": "GRT", "<": "LES", "<=": "LEQ", ">=": "GEQ"}
 ARITH_CODES = {"+": "ADD", "-": "SUB", "*": "MUL", "/": "DIV"}
 
 
@@ -254,11 +254,24 @@ class SyntaxAnalyzer:
         if self.check("fi"):
             self.print_rule("<If Prime> -> fi")
             self.match("fi")
+            # With no else, I send a false condition to a LABEL right after the if
+            self.code.back_patch(self.code.next_address())
+            self.code.gen_instr("LABEL")
         elif self.check("else"):
             self.print_rule("<If Prime> -> else <Statement> fi")
+            # I end the true branch with a JUMP over the else part
+            jump_address = self.code.next_address()
+            self.code.gen_instr("JUMP")
+            # A false condition lands on a LABEL at the start of the else part
+            self.code.back_patch(self.code.next_address())
+            self.code.gen_instr("LABEL")
+            self.code.push_jump(jump_address)
             self.match("else")
             self.parse_statement()
             self.match("fi")
+            # The true branch's JUMP lands on a LABEL after the whole if
+            self.code.back_patch(self.code.next_address())
+            self.code.gen_instr("LABEL")
         else:
             self.error("'fi' or 'else'")
 
@@ -281,11 +294,16 @@ class SyntaxAnalyzer:
 
     def parse_while(self):
         self.print_rule("<While> -> while ( <Condition> ) <Statement>")
+        # I mark the top of the loop so the body can jump back to the condition
+        loop_address = self.code.next_address()
+        self.code.gen_instr("LABEL")
         self.match("while")
         self.match("(")
         self.parse_condition()
         self.match(")")
         self.parse_statement()
+        self.code.gen_instr("JUMP", loop_address)
+        self.code.back_patch(self.code.next_address())
 
     def parse_condition(self):
         self.print_rule("<Condition> -> <Expression> <Relop> <Expression>")
@@ -297,9 +315,14 @@ class SyntaxAnalyzer:
         if left == "boolean" and op not in ("==", "!="):
             raise SemanticError(f"Semantic error on line {line}: operator '{op}' "
                                 f"cannot be used on boolean values")
+        # The comparison leaves 1 or 0 on the stack, and JUMPZ leaves the
+        # if/while when it is 0. Its target gets back patched later.
+        self.code.gen_instr(RELOP_CODES[op])
+        self.code.push_jump(self.code.next_address())
+        self.code.gen_instr("JUMPZ")
 
     def parse_relop(self):
-        for op in RELOPS:
+        for op in RELOP_CODES:
             if self.check(op):
                 self.print_rule(f"<Relop> -> {op}")
                 self.next_token()
