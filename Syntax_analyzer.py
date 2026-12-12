@@ -1,4 +1,7 @@
-QUALIFIERS = {"integer", "boolean", "real"}
+from codegen import SymbolTable, SemanticError
+
+# Simplified Rat26F: no "real" type and no function definitions
+QUALIFIERS = {"integer", "boolean"}
 
 
 class ParserError(Exception):
@@ -11,6 +14,9 @@ class SyntaxAnalyzer:
         self.output_file = output_file
         self.print_rules = print_rules
         self.current_token = None
+
+        # Assignment 3: every declared identifier goes in the symbol table
+        self.symtab = SymbolTable()
 
     # Helpers shared by every part of the parser
 
@@ -32,6 +38,11 @@ class SyntaxAnalyzer:
 
     def is_qualifier(self):
         return self.check_type("keyword") and self.current_token.lexeme.lower() in QUALIFIERS
+
+    def line(self):
+        if self.current_token is None:
+            return self.lexer.line_number
+        return self.current_token.line
 
     def match(self, lexeme):
         if not self.check(lexeme):
@@ -55,7 +66,7 @@ class SyntaxAnalyzer:
         self.next_token()
         try:
             self.parse_rat26f()
-        except ParserError as message:
+        except (ParserError, SemanticError) as message:
             self.output_file.write(f"\n{message}\n")
             print(message)
             return False
@@ -65,87 +76,31 @@ class SyntaxAnalyzer:
 
 
     def parse_rat26f(self):
-        self.print_rule("<Rat26F> -> <Opt Function Definitions> @ <Opt Declaration List> @ <Statement List>")
-        self.parse_opt_function_definitions()
+        self.print_rule("<Rat26F> -> @ <Opt Declaration List> @ <Statement List>")
+        if self.check("function"):
+            raise SemanticError(f"Semantic error on line {self.line()}: function definitions "
+                                f"are not allowed in simplified Rat26F")
         self.match("@")
         self.parse_opt_declaration_list()
         self.match("@")
         self.parse_statement_list()
         if self.current_token is not None:
             self.error("end of file")
-            
-
-    def parse_opt_function_definitions(self):
-        if self.check("function"):
-            self.print_rule("<Opt Function Definitions> -> <Function Definitions>")
-            self.parse_function_definitions()
-        else:
-            self.print_rule("<Opt Function Definitions> -> <Empty>")
-            self.parse_empty()
-
-    def parse_function_definitions(self):
-        self.print_rule("<Function Definitions> -> <Function> <Function Definitions Prime>")
-        self.parse_function()
-        self.parse_function_definitions_prime()
-
-    def parse_function_definitions_prime(self):
-        if self.check("function"):
-            self.print_rule("<Function Definitions Prime> -> <Function Definitions>")
-            self.parse_function_definitions()
-        else:
-            self.print_rule("<Function Definitions Prime> -> ε")
-
-    def parse_function(self):
-        self.print_rule("<Function> -> function <Identifier> ( <Opt Parameter List> ) "
-                        "<Opt Declaration List> <Body>")
-        self.match("function")
-        self.match_type("identifier")
-        self.match("(")
-        self.parse_opt_parameter_list()
-        self.match(")")
-        self.parse_opt_declaration_list()
-        self.parse_body()
-
-    def parse_opt_parameter_list(self):
-        if self.check_type("identifier"):
-            self.print_rule("<Opt Parameter List> -> <Parameter List>")
-            self.parse_parameter_list()
-        else:
-            self.print_rule("<Opt Parameter List> -> <Empty>")
-            self.parse_empty()
-
-    def parse_parameter_list(self):
-        self.print_rule("<Parameter List> -> <Parameter> <Parameter List Prime>")
-        self.parse_parameter()
-        self.parse_parameter_list_prime()
-
-    def parse_parameter_list_prime(self):
-        if self.check(","):
-            self.print_rule("<Parameter List Prime> -> , <Parameter List>")
-            self.match(",")
-            self.parse_parameter_list()
-        else:
-            self.print_rule("<Parameter List Prime> -> ε")
-
-    def parse_parameter(self):
-        self.print_rule("<Parameter> -> <IDs> <Qualifier>")
-        self.parse_ids()
-        self.parse_qualifier()
 
     def parse_qualifier(self):
+        """Return the type name ("integer" or "boolean")."""
+        if self.check("real"):
+            raise SemanticError(f"Semantic error on line {self.line()}: the real type "
+                                f"is not allowed in simplified Rat26F")
         if not self.is_qualifier():
-            self.error("integer, boolean or real")
-        self.print_rule(f"<Qualifier> -> {self.current_token.lexeme.lower()}")
+            self.error("integer or boolean")
+        qualifier = self.current_token.lexeme.lower()
+        self.print_rule(f"<Qualifier> -> {qualifier}")
         self.next_token()
-
-    def parse_body(self):
-        self.print_rule("<Body> -> { <Statement List> }")
-        self.match("{")
-        self.parse_statement_list()
-        self.match("}")
+        return qualifier
 
     def parse_opt_declaration_list(self):
-        if self.is_qualifier():
+        if self.is_qualifier() or self.check("real"):
             self.print_rule("<Opt Declaration List> -> <Declaration List>")
             self.parse_declaration_list()
         else:
@@ -159,7 +114,7 @@ class SyntaxAnalyzer:
         self.parse_declaration_list_prime()
 
     def parse_declaration_list_prime(self):
-        if self.is_qualifier():
+        if self.is_qualifier() or self.check("real"):
             self.print_rule("<Declaration List Prime> -> <Declaration List>")
             self.parse_declaration_list()
         else:
@@ -167,24 +122,52 @@ class SyntaxAnalyzer:
 
     def parse_declaration(self):
         self.print_rule("<Declaration> -> <Qualifier> <IDs>")
-        self.parse_qualifier()
-        self.parse_ids()
+        id_type = self.parse_qualifier()
+        self.parse_ids(id_type)
 
-    def parse_ids(self):
+    def parse_ids(self, id_type=None):
+        """With a type, declare each identifier. Without one (inside get),
+        each identifier must already be declared."""
         self.print_rule("<IDs> -> <Identifier> <IDs Prime>")
-        self.match_type("identifier")
-        self.parse_ids_prime()
+        line = self.line()
+        if not self.check_type("identifier"):
+            self.error("identifier")
+        lexeme = self.current_token.lexeme
+        self.next_token()
+        if id_type is None:
+            self.use_identifier(lexeme, line)
+        else:
+            self.symtab.insert(lexeme, id_type, line)
+        self.parse_ids_prime(id_type)
 
-    def parse_ids_prime(self):
+    def parse_ids_prime(self, id_type=None):
         if self.check(","):
             self.print_rule("<IDs Prime> -> , <IDs>")
             self.match(",")
-            self.parse_ids()
+            self.parse_ids(id_type)
         else:
             self.print_rule("<IDs Prime> -> ε")
 
     def parse_empty(self):
         self.print_rule("<Empty> -> ε")
+
+    # Symbol table and type checking helpers (Parts 2 and 3 call these)
+
+    def use_identifier(self, lexeme, line):
+        """Return (address, type) of a declared identifier, or raise the
+        undeclared identifier error."""
+        address = self.symtab.get_address(lexeme, line)
+        return address, self.symtab.get_type(lexeme, line)
+
+    def check_types_match(self, left, right, line):
+        if left != right:
+            raise SemanticError(f"Semantic error on line {line}: type mismatch "
+                                f"({left} and {right})")
+
+    def check_arithmetic(self, operand_type, op, line):
+        if operand_type != "integer":
+            raise SemanticError(f"Semantic error on line {line}: arithmetic operator '{op}' "
+                                f"cannot be used on {operand_type} values")
 
     # Part 2: statements
     def is_statement_start(self):
@@ -237,6 +220,8 @@ class SyntaxAnalyzer:
  
     def parse_assign(self):
         self.print_rule("<Assign> -> <Identifier> = <Expression> ;")
+        if self.check_type("identifier"):
+            self.use_identifier(self.current_token.lexeme, self.line())
         self.match_type("identifier")
         self.match("=")
         self.parse_expression()
@@ -367,6 +352,7 @@ class SyntaxAnalyzer:
     def parse_primary(self):
         if self.check_type("identifier"):
             self.print_rule("<Primary> -> <Identifier> <Primary Prime>")
+            self.use_identifier(self.current_token.lexeme, self.line())
             self.next_token()
             self.parse_primary_prime()
         elif self.check_type("integer"):
